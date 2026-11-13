@@ -107,6 +107,52 @@ WWFC_DEFINE_PATCH = Patch::Call( //
 // clang-format on
 );
 
+static u8 s_heartbeatBuffer[0x578 + sizeof("wwfc_lt") + 0x19 + 1];
+
+static s32 SendHeartbeatWithLoginTicket( //
+    s32 socket, const u8* buffer, s32 length, s32 flags, const void* addr,
+    s32 addrLength
+)
+{
+    [[gnu::longcall]] s32 sendto( //
+        s32 socket, const void* buffer, s32 length, s32 flags,
+        const void* addr, s32 addrLength
+    ) AT(ADDRESS_sendto);
+
+    [[gnu::longcall]] s32 DWCi_GetLoginTicket( //
+        char* ticket
+    ) AT(RMCXD_PORT(0x800d0d04, 0x800d0c64, 0x800d0c24, 0x800d0d64, DEMOTODO));
+
+    char ticket[0x19 + 1] = {};
+    if (length < 5 || length > 0x578 || buffer[0] != 0x03 ||
+        !DWCi_GetLoginTicket(ticket) || ticket[0] == '\0') {
+        return sendto(socket, buffer, length, flags, addr, addrLength);
+    }
+
+    // Insert the login ticket after the 5 byte header
+    std::size_t keySize = sizeof("wwfc_lt");
+    std::size_t ticketSize = std::strlen(ticket) + 1;
+    std::memcpy(s_heartbeatBuffer, buffer, 5);
+    std::memcpy(s_heartbeatBuffer + 5, "wwfc_lt", keySize);
+    std::memcpy(s_heartbeatBuffer + 5 + keySize, ticket, ticketSize);
+    std::memcpy(
+        s_heartbeatBuffer + 5 + keySize + ticketSize, buffer + 5, length - 5
+    );
+
+    return sendto(
+        socket, s_heartbeatBuffer, length + keySize + ticketSize, flags, addr,
+        addrLength
+    );
+}
+
+// Send the GPCM login ticket with every heartbeat so the server can verify the
+// dwc_pid
+WWFC_DEFINE_PATCH = Patch::Call(
+    WWFC_PATCH_LEVEL_CRITICAL,
+    RMCXD_PORT(0x80111534, 0x80111494, 0x80111454, 0x801115ac, DEMOTODO),
+    SendHeartbeatWithLoginTicket
+);
+
 #endif
 
 } // namespace wwfc
